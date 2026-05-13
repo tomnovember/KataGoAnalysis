@@ -1,0 +1,43 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+
+# 打包产物
+build/
+dist/
+*.egg-info/
+*.spec.bak
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# 运行时产物（不该进仓库）
+debug/
+gtp_logs/
+*.log
+*.tmp
+tmp*.sgf
+
+# 用户配置（实际在 %APPDATA%，防误传）
+settings.json
+
+# 测试
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+
+# OS
+Thumbs.db
+.DS_Store
+desktop.ini
+
+# Claude Code 本地配置
+.claude/
