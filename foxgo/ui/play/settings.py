@@ -100,7 +100,7 @@ class PlaySettings:
             handicap_n = 0
             initial_board = np.zeros((19, 19), dtype=np.int8)
             handicap_stones: list[tuple[int, int]] = []
-            next_color = "W" if handicap_key == "rangxian" else "B"
+            next_color = "B"
         else:
             try:
                 handicap_n = int(handicap_key[1:])

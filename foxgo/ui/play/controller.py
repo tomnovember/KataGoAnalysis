@@ -261,10 +261,15 @@ class PlayController(QObject):
             self._request_katago_move()
         return True
 
-    def undo(self, n: int = 2) -> bool:
-        """悔 n 手。KataGo 思考中拒绝；自对弈中允许（停定时器）。"""
+    def undo(self, n: Optional[int] = None) -> bool:
+        """悔棋。n 不传则按模式默认：纯打谱 1 手，含 KataGo 2 手。
+
+        KataGo 思考中拒绝；自对弈中允许（停定时器）。
+        """
         if not self.has_active_game():
             return False
+        if n is None:
+            n = 1 if self.is_pure_record() else 2
         if self._state.move_count < n:
             return False
         if self.is_katago_turn() and not self.is_self_play():
