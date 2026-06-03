@@ -181,13 +181,14 @@ class KatagoEngineBase(QObject):
     def _startup_worker(self) -> None:
         """后台线程：拉起子进程 + stderr 握手。"""
         try:
+            cmd = [
+                self._exe, "gtp",
+                "-model", self._model,
+                "-config", self._config,
+                "-override-config", self._override,
+            ]
             proc = subprocess.Popen(
-                [
-                    self._exe, "gtp",
-                    "-model", self._model,
-                    "-config", self._config,
-                    "-override-config", self._override,
-                ],
+                cmd,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
@@ -247,7 +248,7 @@ class KatagoEngineBase(QObject):
             self.state_changed.emit(KatagoState.FAILED)
 
     def _wait_for_ready(self, proc: subprocess.Popen) -> bool:
-        """阻塞读 stderr 等 "GTP ready" 或 "beginning main protocol loop"。"""
+        """阻塞读 stderr 等 "GTP ready"。"""
         start = time.monotonic()
         while time.monotonic() - start < STARTUP_TIMEOUT_S:
             if self._stop_flag:

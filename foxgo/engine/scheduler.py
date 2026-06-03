@@ -125,7 +125,7 @@ class AnalysisScheduler(QObject):
         self._trigger_analysis(board, next_color)
 
     def reset_chain(self) -> None:
-        """F5 / F6 重定位时清打劫识别链。"""
+        """F5 重定位时清打劫识别链。"""
         self._chain.clear()
 
     @pyqtSlot()

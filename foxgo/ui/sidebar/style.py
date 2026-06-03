@@ -9,13 +9,22 @@ from foxgo.ui.theme import (
 )
 
 
+class _VSep(QFrame):
+    """竖向分隔线，自带 apply_theme：切主题时由 refresh_theme_tree 自动刷新颜色。"""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.setFrameShape(QFrame.Shape.VLine)
+        self.setFixedWidth(1)
+        self.apply_theme()
+
+    def apply_theme(self) -> None:
+        self.setStyleSheet(f"background: {BTN_SEP_COLOR.name()}; border: none;")
+
+
 def make_vsep(parent: QWidget) -> QFrame:
-    """按钮组之间的竖向分隔线。"""
-    sep = QFrame(parent)
-    sep.setFrameShape(QFrame.Shape.VLine)
-    sep.setFixedWidth(1)
-    sep.setStyleSheet(f"background: {BTN_SEP_COLOR.name()}; border: none;")
-    return sep
+    """按钮组之间的竖向分隔线（随主题切换自动重设颜色）。"""
+    return _VSep(parent)
 
 
 def btn_style(active: bool) -> str:
@@ -44,7 +53,7 @@ def btn_style(active: bool) -> str:
 
 
 def action_btn_style() -> str:
-    """动作按钮（F5/F6 等，无激活态）。"""
+    """动作按钮（F5 等，无激活态）。"""
     return btn_style(False)
 
 

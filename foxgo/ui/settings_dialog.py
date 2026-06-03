@@ -323,12 +323,16 @@ class SettingsDialog(QDialog):
                 self, "数值无效", "线程数 / Benchmark vps 必须是整数。",
             )
             return
+        # 保留对话框未涉及的字段（主题），避免保存时清零
+        current = load_settings()
         s = UserSettings(
             katago_dir=self._katago_dir_edit.text().strip(),
             katago_network=self._network_edit.text().strip(),
             foxwq_exe=self._foxwq_edit.text().strip(),
             katago_num_threads=num_threads,
             katago_benchmark_vps=vps,
+            sidebar_theme=current.sidebar_theme,
+            play_theme=current.play_theme,
         )
         try:
             save_settings(s)

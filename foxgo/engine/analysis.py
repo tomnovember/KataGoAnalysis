@@ -6,6 +6,8 @@ API：
                                 fire-and-forget；非 READY 静默忽略
   pause()                       发裸换行打断当前 kata-analyze
   set_game_settings(settings)   更新 rules / komi（下次 analyze SGF 用）
+  set_wide_root_noise(value)    切棋力档 wideRootNoise（下次 analyze 生效）
+  set_pda(value)                切激进档 playoutDoublingAdvantage（下次 analyze 生效）
   kill_immediately()            幂等同步 taskkill
 
 emit：state_changed / analysis_update / process_died
@@ -23,17 +25,20 @@ import numpy as np
 from PyQt6.QtCore import pyqtSignal
 
 from foxgo.core.constants import (
+    AGGRESSIVE_PDA_DEFAULT,
     BOARD_SIZE,
     DEFAULT_KOMI,
     DEFAULT_RULES,
     KATAGO_REPORT_INTERVAL_CS,
     KEEPALIVE_INTERVAL_S,
     TOP_N_MOVES,
+    WIDE_ROOT_NOISE_DEFAULT,
 )
 from foxgo.core.sgf import build_setup_sgf, build_setup_with_move_sgf
 from foxgo.core.types import (
     AnalysisUpdate, GameSettings, KatagoState, MoveInfo,
 )
+from foxgo.engine import gtp
 from foxgo.engine.base import KatagoEngineBase
 
 log = logging.getLogger(__name__)
@@ -45,8 +50,7 @@ class AnalysisEngine(KatagoEngineBase):
     analysis_update = pyqtSignal(AnalysisUpdate)
 
     def __init__(
-        self, exe: str, model: str, config: str, override: str,
-        parent=None,
+        self, exe: str, model: str, config: str, override: str, parent=None,
     ) -> None:
         super().__init__(
             exe=exe, model=model, config=config, override=override,
@@ -68,6 +72,11 @@ class AnalysisEngine(KatagoEngineBase):
 
         # _is_analyzing 标志，keepalive 据此跳过
         self._is_analyzing: bool = False
+
+        # 棋力档（analysisWideRootNoise）与激进档（playoutDoublingAdvantage）：
+        # 每次 analyze 用 kata-set-param 下发（主线程独占）。
+        self._wide_root_noise: float = WIDE_ROOT_NOISE_DEFAULT
+        self._pda: float = AGGRESSIVE_PDA_DEFAULT
 
         self._read_loop_thread: Optional[threading.Thread] = None
         self._keepalive_thread: Optional[threading.Thread] = None
@@ -122,10 +131,17 @@ class AnalysisEngine(KatagoEngineBase):
             ) as f:
                 f.write(sgf_content)
                 tmpfile = f.name
-            self._last_tmpfile = tmpfile
 
+            self._last_tmpfile = tmpfile
             self._send_gtp_line(f"loadsgf {tmpfile}")
             self._send_gtp_line(f"kata-set-param maxTime {max_time_seconds:.1f}")
+            self._send_gtp_line(
+                f"kata-set-param analysisWideRootNoise {self._wide_root_noise:g}"
+            )
+            # 激进档：PDA=0 客观；>0 让 KataGo 搏杀（扭曲评估，偏向 next_color）
+            self._send_gtp_line(
+                f"kata-set-param playoutDoublingAdvantage {self._pda:g}"
+            )
             # minmoves/maxmoves：每批次恰好 TOP_N_MOVES 个候选手
             # rootInfo true：每批次末尾出现 rootInfo，供 _read_loop 做 flush
             cmd = (
@@ -145,6 +161,16 @@ class AnalysisEngine(KatagoEngineBase):
             "[katago-analysis] game_settings: rules=%s handicap=%s komi=%s",
             settings.rules, settings.handicap, settings.komi,
         )
+
+    def set_wide_root_noise(self, value: float) -> None:
+        """切棋力档：0.0 最强 / 0.04 复盘。下次 analyze 的 kata-set-param 生效。"""
+        self._wide_root_noise = value
+        log.info("[katago-analysis] wideRootNoise → %g", value)
+
+    def set_pda(self, value: float) -> None:
+        """切激进档：0 客观 / 1.0-3.0 激进。下次 analyze 生效。"""
+        self._pda = max(0.0, float(value))
+        log.info("[katago-analysis] playoutDoublingAdvantage → %g", self._pda)
 
     def pause(self) -> None:
         """向 stdin 发裸换行打断当前 kata-analyze。"""
@@ -269,7 +295,6 @@ class AnalysisEngine(KatagoEngineBase):
 
         elapsed_ms = int((time.perf_counter() - start_time) * 1000)
 
-        moves_raw: dict[str, dict] = {}
         root_visits = 0
         root_winrate = 0.5
         root_score_lead = 0.0
@@ -279,9 +304,10 @@ class AnalysisEngine(KatagoEngineBase):
         ownership_stdev: list[float] | None = None
         policy: list[float] | None = None
 
+        info_lines: list[str] = []   # info 行交给 gtp.parse_info_lines 统一解析
         for line in lines:
             if line.startswith("rootInfo"):
-                kv = _parse_kv(line.split()[1:])
+                kv = gtp.parse_kv(line.split()[1:])
                 root_visits = int(float(kv.get("visits", 0)))
                 root_winrate = float(kv.get("winrate", 0.5))
                 root_score_lead = float(kv.get("scoreLead", 0.0))
@@ -289,54 +315,22 @@ class AnalysisEngine(KatagoEngineBase):
                 root_score_stdev = float(kv.get("scoreStdev", 0.0))
 
             elif line.startswith("info"):
-                # kata-analyze 一行里可能有多个候选手：
-                #   info move M1 ... order 0 pv ... info move M2 ... order 1 pv ...
-                tokens = line.split()
-                info_starts = [
-                    i for i, t in enumerate(tokens)
-                    if t == "info" and i + 1 < len(tokens)
-                       and tokens[i + 1] == "move"
-                ]
-                for idx, start in enumerate(info_starts):
-                    end = (info_starts[idx + 1]
-                           if idx + 1 < len(info_starts) else len(tokens))
-                    block = tokens[start:end]   # ["info","move",coord,...]
-                    try:
-                        move_coord = block[2]
-                    except IndexError:
-                        continue
-
-                    pv_block: list[str] = []
-                    try:
-                        pv_pos = block.index("pv")
-                        pv_block = block[pv_pos + 1:]
-                        kv_tokens = block[1:pv_pos]
-                    except ValueError:
-                        kv_tokens = block[1:]
-
-                    kv = _parse_kv(kv_tokens)
-                    moves_raw[move_coord] = {
-                        "move":       move_coord,
-                        "visits":     int(float(kv.get("visits", 0))),
-                        "winrate":    float(kv.get("winrate", 0.5)),
-                        "scoreLead":  float(kv.get("scoreLead", 0.0)),
-                        "prior":      float(kv.get("prior", 0.0)),
-                        "lcb":        float(kv.get("lcb", 0.5)),
-                        "order":      int(float(kv.get("order", 999))),
-                        "pv":         pv_block,
-                    }
+                info_lines.append(line)
 
             elif (line.startswith("ownership ")
                     and not line.startswith("ownershipStdev")):
-                ownership = _parse_floats(line, BOARD_SIZE * BOARD_SIZE)
+                ownership = gtp.parse_floats(line, BOARD_SIZE * BOARD_SIZE)
 
             elif line.startswith("ownershipStdev "):
-                ownership_stdev = _parse_floats(line, BOARD_SIZE * BOARD_SIZE)
+                ownership_stdev = gtp.parse_floats(line, BOARD_SIZE * BOARD_SIZE)
 
             elif line.startswith("policy "):
                 # 截去末尾 pass 概率（保留 361 个落子点）
-                policy = _parse_floats(line, BOARD_SIZE * BOARD_SIZE, truncate=True)
+                policy = gtp.parse_floats(
+                    line, BOARD_SIZE * BOARD_SIZE, truncate=True,
+                )
 
+        moves_raw = gtp.parse_info_lines(info_lines)
         if not moves_raw and root_visits == 0:
             return None
 
@@ -403,36 +397,3 @@ class AnalysisEngine(KatagoEngineBase):
                 continue
             self._send_gtp_line("name")
             log.debug("[katago-analysis] keepalive sent")
-
-
-# ---------------------------------------------------------------------------
-# 模块级辅助
-# ---------------------------------------------------------------------------
-
-def _parse_kv(tokens: list[str]) -> dict[str, str]:
-    """['k1','v1','k2','v2',...] → dict。末尾奇数 token 截掉。"""
-    d: dict[str, str] = {}
-    i = 0
-    while i + 1 < len(tokens):
-        d[tokens[i]] = tokens[i + 1]
-        i += 2
-    return d
-
-
-def _parse_floats(
-    line: str, expected_n: int, truncate: bool = False,
-) -> list[float] | None:
-    """解析 'header v1 v2 ...' 形式。
-
-    truncate=False：长度 != expected_n 视为失败返回 None。
-    truncate=True：长度 >= expected_n 取前 expected_n 个；否则失败 None。
-    """
-    try:
-        vals = [float(x) for x in line.split()[1:]]
-    except ValueError:
-        return None
-    if truncate:
-        if len(vals) >= expected_n:
-            return vals[:expected_n]
-        return None
-    return vals if len(vals) == expected_n else None

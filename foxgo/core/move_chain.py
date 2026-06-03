@@ -44,12 +44,6 @@ class MoveChain:
 
     # ---- 状态查询 ----------------------------------------------------------
 
-    def is_waiting(self) -> bool:
-        return self._waiting
-
-    def is_empty(self) -> bool:
-        return self._tail_idx < 0
-
     def get_ko_setup(self) -> tuple[np.ndarray, tuple[int, int], str] | None:
         """返回 (pre_move_board, last_move, last_color)。无可用上一手 → None。"""
         if self._waiting or self._tail_idx < 1:

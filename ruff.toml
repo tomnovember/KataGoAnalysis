@@ -1,0 +1,11 @@
+# Ruff 配置。生产源码遵循默认 lint（E/F），下面只标注「有意为之」的例外，
+# 让 `ruff check` 100% 干净通过、成为可靠的回归信号。
+# bug 类规则（F=pyflakes / B=bugbear）对所有文件(含测试)始终生效。
+
+[lint.per-file-ignores]
+# 启动时先跑资源检查、再 import 重模块（有意的懒加载，见文件内注释）
+"foxgo/app/main.py" = ["E402"]
+# 集成/单元测试与 harness：
+#   E402 sys.path 引导必须在 foxgo import 之前；
+#   E701/E702/E401 harness 用紧凑写法（分号 / 一行多语句 / 多 import 一行）便于浏览。
+"tests/**" = ["E402", "E701", "E702", "E401"]

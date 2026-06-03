@@ -106,11 +106,6 @@ class BoardPainter(BoardView):
     def set_next_color(self, color: str) -> None:
         self._next_color = color
 
-    def set_size(self, size: int) -> None:
-        self._size = size
-        self.setFixedSize(size, size)
-        self.update()
-
     # ------------------------------------------------------------------
     # paint 顺序：先 board，再 overlay heatmap，再 stones，最后 marker + 推荐/变化
     # ------------------------------------------------------------------

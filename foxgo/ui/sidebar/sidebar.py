@@ -16,20 +16,21 @@ from typing import Optional
 import numpy as np
 from PyQt6.QtCore import Qt, pyqtSignal, pyqtSlot
 from PyQt6.QtWidgets import (
-    QHBoxLayout, QVBoxLayout, QWidget,
+    QApplication, QHBoxLayout, QVBoxLayout, QWidget,
 )
 
 from foxgo.core.constants import (
     ADVANTAGE_BAR_H, CONTROL_ROW_H, GAME_SETTINGS_ROW_H,
     INTENSITY_DEFAULT_IDX, INTENSITY_OVERLAY_ROW_H,
     KATAGO_REPORT_INTERVAL_CS,
-    MINI_BOARD_W, MOVE_EVAL_H, MOVE_TABLE_H, NAV_ROW_H,
+    MINI_BOARD_W, MOVE_EVAL_H, MOVE_TABLE_H, MULTIGOAL_LCB_THRESHOLD,
+    NAV_ROW_H,
     SIDEBAR_BOTTOM_PAD, SIDEBAR_INNER_PAD, SIDEBAR_TOP_PAD,
     SIDEBAR_VSPACING, SIDEBAR_W, STATUSBAR_H, THREE_METRICS_H, VISITS_ELO_H,
 )
 from foxgo.core.coords import rowcol_to_katago
 from foxgo.core.types import (
-    AnalysisUpdate, AppMode, GameSettings, KatagoState, Phase,
+    AnalysisUpdate, AppMode, KatagoState, Phase,
 )
 from foxgo.ui.board_painter import BoardPainter
 from foxgo.ui.sidebar.manual_mode import ManualMode
@@ -38,7 +39,7 @@ from foxgo.ui.sidebar.widgets import (
     MoveEvalLabel, MoveTable, NavRow, StatusBar, ThreeMetricsPanel,
     VisitsEloPanel,
 )
-from foxgo.ui.theme import BG_COLOR
+from foxgo.ui.theme import BG_COLOR, refresh_theme_tree, theme_notifier
 
 log = logging.getLogger(__name__)
 
@@ -54,6 +55,9 @@ class Sidebar(QWidget):
 
     # ------ 对外信号 ------
     intensity_changed = pyqtSignal(int)
+    wide_root_noise_changed = pyqtSignal(float)
+    pda_changed = pyqtSignal(float)       # 0=默认 / 1.0-3.0=激进档
+    theme_toggle_requested = pyqtSignal()
     relocate_requested = pyqtSignal()
     layout_relayout_requested = pyqtSignal()
     manual_board_changed = pyqtSignal(object, str, object, int, int)
@@ -79,6 +83,7 @@ class Sidebar(QWidget):
         self._is_analyzing: bool = False
         self._analysis_paused_reason: str | None = None
         self._hover_rc: tuple[int, int] | None = None
+        self._sort_mode: int = 0   # 推荐排序：0=稳健(胜率优先) / 1=多目
 
         # 手动模式状态机（独立组件）
         self._manual = ManualMode()
@@ -90,14 +95,41 @@ class Sidebar(QWidget):
 
         self._build_ui()
         self._wire_internal_signals()
+        theme_notifier().changed.connect(self._on_theme_changed)
 
     # ------------------------------------------------------------------
     # UI 构建
     # ------------------------------------------------------------------
 
+    def _compute_board_size(self) -> int:
+        """棋盘边长按屏幕可用高度自适应：屏幕矮则缩小，宽度上限 MINI_BOARD_W。
+
+        棋盘是 sidebar 高度的大头，自适应可避免整窗超出屏幕。
+        """
+        other_h = (
+            STATUSBAR_H + GAME_SETTINGS_ROW_H + ADVANTAGE_BAR_H + THREE_METRICS_H
+            + MOVE_TABLE_H + MOVE_EVAL_H + VISITS_ELO_H + INTENSITY_OVERLAY_ROW_H
+            + CONTROL_ROW_H + SIDEBAR_TOP_PAD + SIDEBAR_BOTTOM_PAD
+            + 16                       # 棋盘容器上下内边距
+            + SIDEBAR_VSPACING * 9     # 区块间距
+            + 40                       # 窗口边框/标题栏/任务栏安全余量
+        )
+        screen = QApplication.primaryScreen()
+        avail_h = screen.availableGeometry().height() if screen else 1040
+        return max(360, min(MINI_BOARD_W, avail_h - other_h))
+
+    def apply_theme(self) -> None:
+        """重设 sidebar 自身背景色（tooltip 由 main.py 的全局 QSS 统一管）。"""
+        self.setStyleSheet(f"background-color: {BG_COLOR.name()};")
+
+    def _on_theme_changed(self) -> None:
+        """主题变更信号：刷新自身 + 整棵子 widget 树。"""
+        self.apply_theme()
+        refresh_theme_tree(self)
+
     def _build_ui(self) -> None:
         self.setFixedWidth(SIDEBAR_W)
-        self.setStyleSheet(f"background-color: {BG_COLOR.name()};")
+        self.apply_theme()
 
         layout = QVBoxLayout(self)
         layout.setContentsMargins(0, SIDEBAR_TOP_PAD, 0, SIDEBAR_BOTTOM_PAD)
@@ -115,9 +147,10 @@ class Sidebar(QWidget):
         self._three_metrics_panel.setFixedHeight(THREE_METRICS_H)
         layout.addWidget(self._three_metrics_panel)
 
-        # 棋盘 container
-        self._board_painter = BoardPainter(size=MINI_BOARD_W, parent=self)
-        self._board_painter.setFixedSize(MINI_BOARD_W, MINI_BOARD_W)
+        # 棋盘 container（按屏幕可用高度自适应，避免整窗超出屏幕）
+        board_size = self._compute_board_size()
+        self._board_painter = BoardPainter(size=board_size, parent=self)
+        self._board_painter.setFixedSize(board_size, board_size)
         bp_container = QWidget(self)
         bp_layout = QHBoxLayout(bp_container)
         bp_layout.setContentsMargins(SIDEBAR_INNER_PAD, 8, SIDEBAR_INNER_PAD, 8)
@@ -169,9 +202,19 @@ class Sidebar(QWidget):
         self._intensity_overlay_row.f2_count_changed.connect(
             self._board_painter.set_num_visible,
         )
+        self._intensity_overlay_row.wide_root_noise_changed.connect(
+            self.wide_root_noise_changed,
+        )
+        self._intensity_overlay_row.sort_mode_changed.connect(
+            self._on_sort_mode_changed,
+        )
+        self._intensity_overlay_row.pda_changed.connect(self.pda_changed)
 
         self._control_row.relayout_clicked.connect(self._on_relayout_clicked)
         self._control_row.system_clicked.connect(self._on_system_clicked)
+        self._control_row.theme_toggle_requested.connect(
+            self.theme_toggle_requested,
+        )
         self._control_row.foxwq_start_requested.connect(
             self.foxwq_start_requested,
         )
@@ -356,24 +399,56 @@ class Sidebar(QWidget):
             update.root_winrate if nc == "B" else 1.0 - update.root_winrate
         )
         self._advantage_bar.update_data(black_winrate)
-        self._three_metrics_panel.update_data(
-            update.root_score_lead,
-            update.root_lcb,
-            update.moves[0].prior if update.moves else 0.0,
-        )
         self._board_painter.set_overlay_data(
             update.ownership, update.ownership_stdev, update.policy,
         )
-        self._board_painter.set_recommendations(update.moves[:5])
-        self._move_table.set_moves(update.moves)
-        self._move_eval_label.update_eval(
-            update.moves[0] if update.moves else None,
-            self._current_last_move,
+        sorted_moves = self._apply_sorted_moves(update.moves)
+        self._three_metrics_panel.update_data(
+            update.root_score_lead,
+            update.root_lcb,
+            sorted_moves[0].prior if sorted_moves else 0.0,
         )
         self._visits_elo_panel.update_data(update.visits, update.elapsed_ms)
 
         if self._hover_rc is not None:
             self._refresh_variation(self._hover_rc)
+
+    def _reorder_moves(self, moves: list) -> list:
+        """多目模式：在 LCB 安全候选(≥最高LCB−阈值)里按目数降序，其余保持原序；
+        稳健模式直接用 KataGo 原序。KataGo 算的胜率/目数是真值，这里只改呈现顺序。"""
+        if self._sort_mode == 0 or not moves:
+            return moves
+        max_lcb = max(m.lcb for m in moves)
+        floor = max_lcb - MULTIGOAL_LCB_THRESHOLD
+        safe = sorted(
+            (m for m in moves if m.lcb >= floor),
+            key=lambda m: m.score_lead, reverse=True,
+        )
+        rest = [m for m in moves if m.lcb < floor]
+        return safe + rest
+
+    def _apply_sorted_moves(self, moves: list) -> list:
+        """按当前排序模式重排，分发给棋盘推荐 / 候选表 / 本手评价。返回重排后列表。"""
+        sorted_moves = self._reorder_moves(moves)
+        self._board_painter.set_recommendations(sorted_moves[:5])
+        self._move_table.set_moves(sorted_moves)
+        self._move_eval_label.update_eval(
+            sorted_moves[0] if sorted_moves else None,
+            self._current_last_move,
+        )
+        return sorted_moves
+
+    @pyqtSlot(int)
+    def _on_sort_mode_changed(self, mode: int) -> None:
+        """切排序模式：立即用最近一次分析结果重排（不必等下次分析）。"""
+        self._sort_mode = mode
+        if self._latest_analysis is not None:
+            sorted_moves = self._apply_sorted_moves(self._latest_analysis.moves)
+            self._three_metrics_panel.update_data(
+                self._latest_analysis.root_score_lead,
+                self._latest_analysis.root_lcb,
+                sorted_moves[0].prior if sorted_moves else 0.0,
+            )
 
     @pyqtSlot(object)
     def on_phase_changed(self, phase: Phase) -> None:
@@ -589,8 +664,9 @@ class Sidebar(QWidget):
         dlg = SettingsDialog(self)
         dlg.exec()
 
+    @pyqtSlot()
     def _on_relayout_clicked(self) -> None:
-        """F5 = F6 重定位 / 重布局。
+        """F5 重定位 / 重布局（按钮点击 + 全局热键 QTimer.singleShot 共用）。
 
         PLAY 模式：让 sidebar 与 GameWindow 真实盘面对齐。
         LIVE 模式：退出手动模式 + emit layout_relayout_requested。

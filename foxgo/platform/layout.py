@@ -1,7 +1,7 @@
 """LayoutManager：sidebar 摆位 + 野狐窗口贴右排。
 
-唯一入口 apply_layout()。两个时机：AppController.start 第 4 步 + F5/F6 重布局。
-不在运行时轮询野狐位置（用户用 F6 显式触发）。
+唯一入口 apply_layout()。两个时机：AppController.start 第 4 步 + F5 重布局。
+不在运行时轮询野狐位置（用户用 F5 显式触发）。
 """
 from __future__ import annotations
 

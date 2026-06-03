@@ -4,12 +4,12 @@
 
 API：
   start()                               异步启动
-  new_game(handicap_n, komi)            重置棋盘 + komi
+  new_game(handicap_stones, komi, rules) 重置棋盘 + 规则 + komi + 让子摆位
   play_user_move(color, move_str)       发 play 命令
-  request_genmove(color, max_time_s, adaptive=True)  请 KataGo 出招
+  request_genmove(color, max_time_s, gen_token, adaptive=True, pda=0.0)
+                                        请 KataGo 出招（pda>0 = 激进档）
   request_undo(n=2)                     悔棋
   request_final_score(callback)         算最终目数差
-  set_pda_aggressive(on)                切激进模式
   kill_immediately()                    幂等同步 taskkill
 
 emit：state_changed / move_generated / process_died / command_failed
@@ -26,6 +26,7 @@ from PyQt6.QtCore import pyqtSignal
 
 from foxgo.core.constants import PLAY_ADAPTIVE_TIME_TABLE
 from foxgo.core.types import KatagoState
+from foxgo.engine import gtp
 from foxgo.engine.base import KatagoEngineBase
 
 log = logging.getLogger(__name__)
@@ -47,8 +48,7 @@ class PlayEngine(KatagoEngineBase):
     command_failed = pyqtSignal(str, str)          # (cmd, error)
 
     def __init__(
-        self, exe: str, model: str, config: str, override: str,
-        parent=None,
+        self, exe: str, model: str, config: str, override: str, parent=None,
     ) -> None:
         super().__init__(
             exe=exe, model=model, config=config, override=override,
@@ -56,20 +56,36 @@ class PlayEngine(KatagoEngineBase):
         )
         self._gtp_queue: queue.Queue[Optional[_GtpRequest]] = queue.Queue()
         self._gtp_thread: Optional[threading.Thread] = None
-        self._pda_aggressive: bool = False
 
     # ------------------------------------------------------------------
     # Public API
     # ------------------------------------------------------------------
 
-    def new_game(self, handicap_n: int, komi: float) -> None:
-        """重置棋盘 + komi + 让子。"""
-        log.info("[play_engine] new_game: handicap=%d komi=%g", handicap_n, komi)
+    def new_game(
+        self,
+        handicap_stones: list[tuple[str, str]],
+        komi: float,
+        rules: str,
+    ) -> None:
+        """重置棋盘 + 规则 + komi + 让子摆位。
+
+        handicap_stones：(color, KataGo 坐标) 列表，逐子用 play 命令摆。
+        不用 GTP fixed_handicap，因为它的星位约定与本地 HANDICAP_STONES 不一致
+        （GTP 标准 h3 第三子在左上 D16，国内/Fox/Tygem 习惯放右下）。
+        """
+        log.info(
+            "[play_engine] new_game: rules=%s komi=%g handicap=%d",
+            rules, komi, len(handicap_stones),
+        )
         self._enqueue("boardsize 19", label="new_game.boardsize")
         self._enqueue("clear_board", label="new_game.clear_board")
+        self._enqueue(f"kata-set-rules {rules}", label="new_game.rules")
         self._enqueue(f"komi {komi:g}", label="new_game.komi")
-        if handicap_n >= 2:
-            self._enqueue(f"fixed_handicap {handicap_n}", label="new_game.handicap")
+        for color, move_str in handicap_stones:
+            self._enqueue(
+                f"play {color.upper()} {move_str.upper()}",
+                label="new_game.handicap",
+            )
 
     def play_user_move(self, color: str, move_str: str) -> None:
         """play <color> <move>。失败 emit command_failed。"""
@@ -88,6 +104,7 @@ class PlayEngine(KatagoEngineBase):
         max_time_s: float,
         gen_token: int,
         adaptive: bool = True,
+        pda: float = 0.0,
     ) -> None:
         """请 KataGo 出招。最终 emit move_generated(move_str, gen_token)。
 
@@ -95,6 +112,7 @@ class PlayEngine(KatagoEngineBase):
         新旧 in-flight 响应（用户连续重开对局时旧响应必须被丢弃）。
 
         adaptive=True：先 kata-raw-nn 取 top1 policy 缩放 maxTime。
+        pda：playoutDoublingAdvantage，0=默认（客观最强）、>0=激进搏杀档。
         """
         c = color.upper()
         if adaptive:
@@ -102,12 +120,12 @@ class PlayEngine(KatagoEngineBase):
                 "kata-raw-nn 0",
                 callback=lambda ok, body: self._after_raw_nn(
                     ok=ok, body=body, color=c,
-                    base_time=max_time_s, gen_token=gen_token,
+                    base_time=max_time_s, gen_token=gen_token, pda=pda,
                 ),
                 label="genmove.raw_nn",
             )
         else:
-            self._do_genmove(c, max_time_s, gen_token)
+            self._do_genmove(c, max_time_s, gen_token, pda)
 
     def request_undo(self, n: int = 2) -> None:
         """悔 n 手（默认 2 = 双方各撤一手）。"""
@@ -123,18 +141,6 @@ class PlayEngine(KatagoEngineBase):
         callback 在 worker 线程跑，需要自行翻主线程。
         """
         self._enqueue("final_score", callback=callback, label="final_score")
-
-    def set_pda_aggressive(self, on: bool) -> None:
-        """切激进模式（playoutDoublingAdvantage 实时变更）。"""
-        self._pda_aggressive = on
-        val = 2.0 if on else 0.0
-        self._enqueue(
-            f"kata-set-param playoutDoublingAdvantage {val}",
-            label=f"set_pda({on})",
-        )
-
-    def is_pda_aggressive(self) -> bool:
-        return self._pda_aggressive
 
     def kill_immediately(self) -> None:
         """同步幂等 taskkill + join 后台线程。"""
@@ -184,14 +190,16 @@ class PlayEngine(KatagoEngineBase):
         with self._lock:
             state = self._state
         if state in (KatagoState.KILLED, KatagoState.DIED, KatagoState.FAILED):
-            log.warning("[play_engine] enqueue 拒绝 state=%s: %s", state, cmd)
+            log.warning("[play_engine] enqueue 拒绝 state=%s: %s", state, cmd or label)
             if callback:
                 try:
                     callback(False, f"engine not alive: {state.value}")
                 except Exception:
                     pass
             return
-        self._gtp_queue.put(_GtpRequest(cmd=cmd, callback=callback, label=label))
+        self._gtp_queue.put(
+            _GtpRequest(cmd=cmd, callback=callback, label=label)
+        )
 
     def _gtp_worker(self) -> None:
         """串行执行命令队列：每条命令阻塞读响应。"""
@@ -230,55 +238,28 @@ class PlayEngine(KatagoEngineBase):
                 log.error("[play_engine] callback 异常 (%s): %s", req.label, e)
 
     def _read_response(self, proc) -> tuple[bool, str]:
-        """阻塞读 GTP 响应。'=' / '?' 开头，空行结束。"""
-        first_line: Optional[str] = None
-        body_lines: list[str] = []
-
-        while not self._stop_flag:
-            raw = proc.stdout.readline()
-            if not raw:
-                return False, "EOF"
-            line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
-
-            if first_line is None:
-                if line == "":
-                    continue
-                if not (line.startswith("=") or line.startswith("?")):
-                    log.debug("[play_engine] 跳过非响应行: %r", line[:80])
-                    continue
-                first_line = line
-                stripped = (
-                    line[2:] if len(line) >= 2 and line[1] == " " else line[1:]
-                )
-                if stripped:
-                    body_lines.append(stripped)
-                continue
-
-            if line == "":
-                return first_line.startswith("="), "\n".join(body_lines)
-            body_lines.append(line)
-
-        return False, "stop_flag set"
+        """阻塞读一条 GTP 响应（统一委托 foxgo.engine.gtp）。"""
+        return gtp.read_response(proc.stdout, lambda: self._stop_flag)
 
     # ------------------------------------------------------------------
     # Internal: 自适应 genmove
     # ------------------------------------------------------------------
 
     def _after_raw_nn(
-        self,
-        ok: bool, body: str, color: str, base_time: float, gen_token: int,
+        self, ok: bool, body: str, color: str,
+        base_time: float, gen_token: int, pda: float,
     ) -> None:
-        """kata-raw-nn 回调：按 top1 policy 缩放 maxTime。token 透传。"""
+        """kata-raw-nn 回调：按 top1 policy 缩放 maxTime。token / pda 透传。"""
         if not ok:
             log.warning("[play_engine] kata-raw-nn 失败，回退固定 maxTime=%.1f",
                         base_time)
-            self._do_genmove(color, base_time, gen_token)
+            self._do_genmove(color, base_time, gen_token, pda)
             return
 
         top1_p = _parse_top1_policy(body)
         if top1_p is None:
             log.warning("[play_engine] policy 解析失败，回退固定 maxTime")
-            self._do_genmove(color, base_time, gen_token)
+            self._do_genmove(color, base_time, gen_token, pda)
             return
 
         multiplier = 1.0
@@ -291,17 +272,22 @@ class PlayEngine(KatagoEngineBase):
             "[play_engine] adaptive: top1=%.3f mult=%.2f base=%.1fs → %.2fs",
             top1_p, multiplier, base_time, adaptive_time,
         )
-        self._do_genmove(color, adaptive_time, gen_token)
+        self._do_genmove(color, adaptive_time, gen_token, pda)
 
     def _do_genmove(
-        self, color: str, max_time_s: float, gen_token: int,
+        self, color: str, max_time_s: float, gen_token: int, pda: float,
     ) -> None:
+        c = color.upper()
         self._enqueue(
             f"kata-set-param maxTime {max_time_s:.2f}",
             label=f"genmove.set_max_time({max_time_s:.2f}s)",
         )
         self._enqueue(
-            f"genmove {color.upper()}",
+            f"kata-set-param playoutDoublingAdvantage {pda:g}",
+            label=f"genmove.set_pda({pda:g})",
+        )
+        self._enqueue(
+            f"genmove {c}",
             callback=lambda ok, body: self._after_genmove(ok, body, gen_token),
             label=f"genmove.gen(token={gen_token})",
         )

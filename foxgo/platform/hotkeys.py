@@ -1,7 +1,7 @@
 """键盘过滤器和全局热键。
 
 KeyFilter        Qt eventFilter，拦截 Esc 触发 sidebar.close()
-GlobalHotkeyFilter Win32 RegisterHotKey，F2/F5/F6 全局触发
+GlobalHotkeyFilter Win32 RegisterHotKey，F2/F5 全局触发
 
 GlobalHotkeyFilter 在独立线程跑 Win32 GetMessage 消息循环，
 回调通过 QTimer.singleShot 投递到主线程执行。
@@ -39,11 +39,10 @@ class KeyFilter(QObject):
 
 
 class GlobalHotkeyFilter(QObject):
-    """Win32 RegisterHotKey 全局热键。F2/F5/F6 任何焦点下都触发。"""
+    """Win32 RegisterHotKey 全局热键。F2/F5 任何焦点下都触发。"""
 
     _HK_F2 = 1
     _HK_F5 = 3
-    _HK_F6 = 4
 
     def __init__(
         self, controller: "AppController", parent: QObject | None = None,
@@ -77,7 +76,6 @@ class GlobalHotkeyFilter(QObject):
         vk_map = {
             self._HK_F2: 0x71,   # VK_F2
             self._HK_F5: 0x74,   # VK_F5
-            self._HK_F6: 0x75,   # VK_F6
         }
 
         self._thread_id = ctypes.windll.kernel32.GetCurrentThreadId()
@@ -113,5 +111,6 @@ class GlobalHotkeyFilter(QObject):
             return
         if hk_id == self._HK_F2:
             QTimer.singleShot(0, sidebar.cycle_f2)
-        elif hk_id in (self._HK_F5, self._HK_F6):
-            QTimer.singleShot(0, lambda: sidebar.layout_relayout_requested.emit())
+        elif hk_id == self._HK_F5:
+            # 走按钮同一路径：PLAY 模式同步 sidebar 盘面；LIVE 模式才挪野狐
+            QTimer.singleShot(0, sidebar._on_relayout_clicked)

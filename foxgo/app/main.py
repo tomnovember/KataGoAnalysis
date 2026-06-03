@@ -117,6 +117,15 @@ from PyQt6.QtWidgets import QApplication, QMessageBox
 app = QApplication(sys.argv)
 app.setApplicationName("FoxGo")
 
+# 全局 tooltip 固定深色（顶层弹窗，须设在 application 级）。sidebar 深 + 对弈浅
+# 共存时，深色 tooltip 在两种背景上都清晰，故固定不随窗口主题切换。
+from foxgo.ui.theme import theme_hex
+_tt = theme_hex("dark")
+app.setStyleSheet(
+    f"QToolTip {{ background: {_tt['btn_normal']}; color: {_tt['fg']};"
+    f" border: 1px solid {_tt['btn_sep']}; padding: 4px; }}"
+)
+
 # ============================================================
 # 5b. 启动时资源检查
 # ============================================================
@@ -124,6 +133,10 @@ from foxgo.config.setup_check import check_paths
 from foxgo.config.user_settings import KatagoPaths, load_settings
 
 _user_settings = load_settings()
+
+# 侧栏主题按用户设置应用（对弈窗主题独立，在对弈窗内部初始化）
+from foxgo.ui.theme import apply_theme
+apply_theme(_user_settings.sidebar_theme)
 _paths = KatagoPaths.from_settings(_user_settings)
 _missing = check_paths(_paths)
 if _missing:

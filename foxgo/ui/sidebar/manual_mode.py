@@ -71,16 +71,8 @@ class ManualMode:
     def is_active(self) -> bool:
         return self._active
 
-    def current_idx(self) -> int:
-        return self._idx
-
     def total(self) -> int:
         return len(self._history)
-
-    def current_snapshot(self) -> Optional[ManualSnapshot]:
-        if not self._active or not self._history:
-            return None
-        return self._snapshot_at(self._idx)
 
     # ------------------------------------------------------------------
     # 生命周期

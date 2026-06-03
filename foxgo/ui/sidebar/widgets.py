@@ -6,24 +6,28 @@ from __future__ import annotations
 
 import logging
 
-from PyQt6.QtCore import Qt, pyqtSignal
+from PyQt6.QtCore import Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QPainter, QPen
 from PyQt6.QtWidgets import (
-    QComboBox, QDoubleSpinBox, QHBoxLayout, QPushButton, QWidget,
+    QComboBox, QDoubleSpinBox, QHBoxLayout, QLabel, QPushButton, QToolTip,
+    QVBoxLayout, QWidget,
 )
 
 from foxgo.core.constants import (
+    AGGRESSIVE_PDA_DEFAULT_LEVEL, AGGRESSIVE_PDA_LEVELS,
     DEFAULT_KOMI, DEFAULT_RULES, HANDICAP_KOMI_TABLE,
     HANDICAP_OPTIONS_SIDEBAR, INTENSITY_DEFAULT_IDX, INTENSITY_INT_TO_STR,
     RULES_OPTIONS, SIDEBAR_INNER_PAD,
+    WIDE_ROOT_NOISE_DEFAULT, WIDE_ROOT_NOISE_REVIEW, WIDE_ROOT_NOISE_STRONGEST,
 )
-from foxgo.core.types import AppMode, GameSettings, KatagoState, MoveInfo
+from foxgo.core.types import AppMode, GameSettings, MoveInfo
 from foxgo.ui.sidebar.style import (
     action_btn_style, btn_style, combo_style, fmt_visits, make_vsep,
     spinbox_style,
 )
 from foxgo.ui.theme import (
-    ACCENT_COLOR, BG_COLOR, C_MUTED, FG_COLOR, FONT_SMALL, LIGHT_ERROR_COLOR,
+    ACCENT_COLOR, BG_COLOR, BTN_NORMAL_BG, BTN_SEP_COLOR, C_MUTED, FG_COLOR,
+    FONT_SMALL, LIGHT_ERROR_COLOR, current_theme,
 )
 
 log = logging.getLogger(__name__)
@@ -103,46 +107,37 @@ class GameSettingsRow(QWidget):
         layout.setContentsMargins(SIDEBAR_INNER_PAD, 2, SIDEBAR_INNER_PAD, 2)
         layout.setSpacing(4)
 
-        combo_qss = combo_style()
-        spin_qss = spinbox_style()
-
         self._rules_combo = QComboBox(self)
         for key, label in RULES_OPTIONS:
             self._rules_combo.addItem(label, key)
         self._rules_combo.setFixedHeight(22)
-        self._rules_combo.setStyleSheet(combo_qss)
         self._rules_combo.currentIndexChanged.connect(self._on_dropdown_changed)
 
         self._handicap_combo = QComboBox(self)
         for key, label in HANDICAP_OPTIONS_SIDEBAR:
             self._handicap_combo.addItem(label, key)
         self._handicap_combo.setFixedHeight(22)
-        self._handicap_combo.setStyleSheet(combo_qss)
         self._handicap_combo.currentIndexChanged.connect(
             self._on_dropdown_changed,
         )
 
         self._komi_spin = QDoubleSpinBox(self)
-        self._komi_spin.setRange(-100.0, 100.0)
+        self._komi_spin.setRange(-150.0, 150.0)   # KataGo 硬上限 ±150（Rules::MAX_USER_KOMI）
         self._komi_spin.setSingleStep(0.5)
         self._komi_spin.setDecimals(1)
         self._komi_spin.setFixedHeight(22)
         self._komi_spin.setFixedWidth(72)
-        self._komi_spin.setStyleSheet(spin_qss)
 
         self._apply_btn = QPushButton("应用", self)
         self._apply_btn.setFixedHeight(22)
-        self._apply_btn.setStyleSheet(action_btn_style())
         self._apply_btn.clicked.connect(self._on_apply)
 
         self._reset_btn = QPushButton("重置", self)
         self._reset_btn.setFixedHeight(22)
-        self._reset_btn.setStyleSheet(action_btn_style())
         self._reset_btn.clicked.connect(self._on_reset)
 
         self._next_color_btn = QPushButton("轮黑", self)
         self._next_color_btn.setFixedHeight(22)
-        self._next_color_btn.setStyleSheet(action_btn_style())
         self._next_color_btn.clicked.connect(self._on_toggle_next_color)
 
         layout.addWidget(self._rules_combo)
@@ -153,11 +148,17 @@ class GameSettingsRow(QWidget):
         layout.addStretch(1)
         layout.addWidget(self._next_color_btn)
 
+        self.apply_theme()
         self._sync_inputs_from_committed()
 
-    def committed_settings(self) -> GameSettings:
-        """最近一次"应用"的 GameSettings。"""
-        return self._committed
+    def apply_theme(self) -> None:
+        """主题切换：重设下拉 / 数字框 / 按钮样式。"""
+        combo_qss = combo_style()
+        for c in (self._rules_combo, self._handicap_combo):
+            c.setStyleSheet(combo_qss)
+        self._komi_spin.setStyleSheet(spinbox_style())
+        for b in (self._apply_btn, self._reset_btn, self._next_color_btn):
+            b.setStyleSheet(action_btn_style())
 
     def set_next_color(self, color: str) -> None:
         """外部驱动按钮显示。"""
@@ -255,6 +256,12 @@ class AdvantageBar(QWidget):
             f"白 {white_pct}%",
         )
 
+        # 跟主题的边框：黑块在深背景、白块在浅背景下会融边，靠边框保证
+        # 胜率条轮廓在深 / 浅主题下都清晰（黑白块本身保持棋子语义色）。
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(QPen(BTN_SEP_COLOR))
+        p.drawRect(bar_x, bar_y, bar_w - 1, bar_h - 1)
+
 
 # ===========================================================================
 # 区域 2 — ThreeMetricsPanel
@@ -276,7 +283,9 @@ class ThreeMetricsPanel(QWidget):
         self._white_captures = w
         self.update()
 
-    def update_data(self, score_lead: float, lcb: float, prior: float) -> None:
+    def update_data(
+        self, score_lead: float, lcb: float, prior: float,
+    ) -> None:
         self._score_lead = score_lead
         self._lcb = lcb
         self._prior = prior
@@ -287,7 +296,6 @@ class ThreeMetricsPanel(QWidget):
         p.fillRect(self.rect(), BG_COLOR)
         p.setFont(QFont("Consolas", FONT_SMALL))
 
-        col_w = (self.width() - 2 * SIDEBAR_INNER_PAD) // 4
         sign = "+" if self._score_lead >= 0 else ""
         items = [
             f"目差: {sign}{self._score_lead:.1f}",
@@ -295,6 +303,7 @@ class ThreeMetricsPanel(QWidget):
             f"先验: {self._prior:.1%}",
             f"提子 黑{self._black_captures} 白{self._white_captures}",
         ]
+        col_w = (self.width() - 2 * SIDEBAR_INNER_PAD) // len(items)
         for i, text in enumerate(items):
             x = SIDEBAR_INNER_PAD + i * col_w
             p.setPen(QPen(ACCENT_COLOR if i == 0 else FG_COLOR))
@@ -332,12 +341,12 @@ class MoveTable(QWidget):
 
         # 列宽比例：# 落点 胜率 目差 visits LCB 先验
         fracs = [0.05, 0.10, 0.15, 0.15, 0.17, 0.17, 0.21]
+        headers = ["#", "落点", "胜率", "目差", "visits", "LCB", "先验"]
         col_widths = [int(avail_w * f) for f in fracs]
         col_x = [SIDEBAR_INNER_PAD]
         for w in col_widths[:-1]:
             col_x.append(col_x[-1] + w)
 
-        headers = ["#", "落点", "胜率", "目差", "visits", "LCB", "先验"]
         p.setPen(QPen(C_MUTED))
         for i, h in enumerate(headers):
             p.drawText(
@@ -445,12 +454,54 @@ class VisitsEloPanel(QWidget):
 # 区域 7 — IntensityOverlayRow
 # ===========================================================================
 
+class _HelpLabel(QLabel):
+    """圆圈「?」提示：悬浮 0.5s 才显示、离开 0.5s 才隐藏（避免鼠标滑过即弹出）。"""
+
+    def __init__(self, tip: str, parent=None) -> None:
+        super().__init__("?", parent)
+        self._tip = tip
+        self.setFixedSize(16, 16)
+        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.apply_theme()
+        self._show_timer = QTimer(self)
+        self._show_timer.setSingleShot(True)
+        self._show_timer.timeout.connect(self._show_tip)
+        self._hide_timer = QTimer(self)
+        self._hide_timer.setSingleShot(True)
+        self._hide_timer.timeout.connect(QToolTip.hideText)
+
+    def enterEvent(self, event) -> None:
+        self._hide_timer.stop()
+        self._show_timer.start(500)
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        self._show_timer.stop()
+        self._hide_timer.start(500)
+        super().leaveEvent(event)
+
+    def _show_tip(self) -> None:
+        QToolTip.showText(self.mapToGlobal(self.rect().bottomLeft()), self._tip)
+
+    def apply_theme(self) -> None:
+        self.setStyleSheet(
+            f"color: {FG_COLOR.name()}; background: {BTN_NORMAL_BG.name()};"
+            f" border: 1px solid {BTN_SEP_COLOR.name()}; border-radius: 8px;"
+            f" font-size: {FONT_SMALL}pt;"
+        )
+
+
 class IntensityOverlayRow(QWidget):
-    """6 档强度按钮 + 推荐数量 + 变化图开关，单行 28px。"""
+    """分析控制行（两行 56px）。所有选项平铺为按钮、点击高亮：
+    行1「计算」= 6 档搜索时长；行2 = 模式(默认/激进[+档]) ｜ 排序(稳健/多目)
+    ｜ 棋力(最强/复盘) ｜ 推荐 变化图。"""
 
     intensity_changed = pyqtSignal(int)
     variation_toggled = pyqtSignal(bool)
     f2_count_changed = pyqtSignal(int)
+    wide_root_noise_changed = pyqtSignal(float)
+    sort_mode_changed = pyqtSignal(int)   # 0=稳健(胜率优先) / 1=多目
+    pda_changed = pyqtSignal(float)        # 0=默认(客观) / 1.0-3.0=激进档
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
@@ -458,32 +509,107 @@ class IntensityOverlayRow(QWidget):
         self._variation_on = True
         self._f2_counts = [0, 1, 3, 5]
         self._f2_idx = 3   # 默认 5
+        # 棋力档：False=最强(0.0) / True=复盘(0.04)
+        self._wrn_review = (WIDE_ROOT_NOISE_DEFAULT == WIDE_ROOT_NOISE_REVIEW)
+        self._sort_mode = 0   # 0=稳健(胜率优先) / 1=多目(安全垫内目数最大)
+        self._aggressive = False         # False=默认(客观) / True=激进(PDA)
+        self._pda_level = AGGRESSIVE_PDA_DEFAULT_LEVEL
 
-        layout = QHBoxLayout(self)
-        layout.setContentsMargins(SIDEBAR_INNER_PAD, 2, SIDEBAR_INNER_PAD, 2)
-        layout.setSpacing(4)
+        _sort_tip = (
+            "推荐排序（KataGo 始终最强计算，只改候选手的呈现顺序，不动引擎）\n"
+            "稳健＝胜率优先（现状） ／ 多目＝稳赢前提下目数最大"
+        )
 
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(SIDEBAR_INNER_PAD, 2, SIDEBAR_INNER_PAD, 2)
+        outer.setSpacing(3)
+
+        # —— 行1 计算：搜索时长档 ——
+        row1 = QHBoxLayout()
+        row1.setSpacing(4)
         self._intensity_btns: list[QPushButton] = []
         for idx, label in enumerate(INTENSITY_INT_TO_STR):
             btn = QPushButton(label, self)
             btn.setFixedHeight(22)
             btn.clicked.connect(lambda _c, i=idx: self._on_intensity_click(i))
             self._intensity_btns.append(btn)
-            layout.addWidget(btn)
+            row1.addWidget(btn)
+        row1.addStretch(1)
+        outer.addLayout(row1)
 
-        layout.addStretch(1)
-
+        # —— 行2 模式 ｜ 排序 ｜ 棋力 ｜ 显示 ——
+        row2 = QHBoxLayout()
+        row2.setSpacing(4)
+        # 模式：默认 / 激进
+        self._mode_btns: dict[bool, QPushButton] = {}
+        for _aggr, _label in ((False, "默认"), (True, "激进")):
+            b = QPushButton(_label, self)
+            b.setFixedHeight(22)
+            b.setToolTip(
+                "默认＝客观最强分析\n"
+                "激进＝PDA 搏杀（偏向落后/让子方主动出击；胜率/目数会被扭曲）"
+            )
+            b.clicked.connect(lambda _c, a=_aggr: self._on_mode_click(a))
+            self._mode_btns[_aggr] = b
+            row2.addWidget(b)
+        # 激进档 1/2/3（仅激进模式显示）
+        self._pda_widgets: list[QWidget] = []
+        self._pda_btns: dict[int, QPushButton] = {}
+        for level in AGGRESSIVE_PDA_LEVELS:
+            b = QPushButton(str(level), self)
+            b.setFixedHeight(22)
+            b.setFixedWidth(28)
+            b.setToolTip(f"激进强度 PDA={level}.0（越高越凶）")
+            b.clicked.connect(lambda _c, lv=level: self._on_pda_level_click(lv))
+            self._pda_btns[level] = b
+            row2.addWidget(b)
+            self._pda_widgets.append(b)
+        self._mode_sep = make_vsep(self)
+        row2.addWidget(self._mode_sep)
+        # 排序：稳健 / 多目
+        self._sort_btns: list[QPushButton] = []
+        for mode, label in enumerate(("稳健", "多目")):
+            btn = QPushButton(label, self)
+            btn.setFixedHeight(22)
+            btn.setToolTip(_sort_tip)
+            btn.clicked.connect(lambda _c, m=mode: self._on_sort_click(m))
+            self._sort_btns.append(btn)
+            row2.addWidget(btn)
+        self._sep1 = make_vsep(self)
+        row2.addWidget(self._sep1)
+        # 棋力：最强 / 复盘
+        self._strength_btns: dict[bool, QPushButton] = {}
+        for review, label, tip in (
+            (False, "最强", "wideRootNoise=0，主推手算得最深最准"),
+            (True, "复盘", "wideRootNoise=0.04，铺开更多候选手"),
+        ):
+            btn = QPushButton(label, self)
+            btn.setFixedHeight(22)
+            btn.setToolTip("棋力档（仅影响分析）· " + tip)
+            btn.clicked.connect(lambda _c, r=review: self._on_strength_click(r))
+            self._strength_btns[review] = btn
+            row2.addWidget(btn)
+        self._sep2 = make_vsep(self)
+        row2.addWidget(self._sep2)
+        # 显示：推荐 + 变化图
         self._f2_btn = QPushButton(self._f2_label(), self)
         self._f2_btn.setFixedHeight(22)
         self._f2_btn.clicked.connect(self._on_f2)
-        layout.addWidget(self._f2_btn)
-
+        row2.addWidget(self._f2_btn)
         self._variation_btn = QPushButton(self._variation_label(), self)
         self._variation_btn.setFixedHeight(22)
         self._variation_btn.setFixedWidth(64)
         self._variation_btn.clicked.connect(self._on_variation_click)
-        layout.addWidget(self._variation_btn)
+        row2.addWidget(self._variation_btn)
+        row2.addStretch(1)
+        row2.addWidget(self._help_label(
+            "模式：默认=客观最强 ｜ 激进=PDA 搏杀（1-3 档，扭曲评估、利于落后方）\n"
+            "排序：稳健=胜率优先 ｜ 多目=稳赢前提下目数最大（只改呈现，不动引擎）\n"
+            "棋力：最强=主推手最深最准 ｜ 复盘=铺更多候选 ｜ 推荐×N ｜ 变化图开关"
+        ))
+        outer.addLayout(row2)
 
+        self._apply_aggr_visibility()
         self._refresh_styles()
 
     def click_f2(self) -> None:
@@ -497,6 +623,10 @@ class IntensityOverlayRow(QWidget):
         self._variation_on = on
         self._variation_btn.setText(self._variation_label())
         self._refresh_styles()
+
+    def _help_label(self, tip: str) -> QLabel:
+        """一排右侧的圆圈「?」提示（延迟 0.5s 悬浮显示该排解释）。"""
+        return _HelpLabel(tip, self)
 
     def _f2_label(self) -> str:
         n = self._f2_counts[self._f2_idx]
@@ -523,12 +653,65 @@ class IntensityOverlayRow(QWidget):
         self._refresh_styles()
         self.variation_toggled.emit(self._variation_on)
 
+    def _on_strength_click(self, review: bool) -> None:
+        self._wrn_review = review
+        self._refresh_styles()
+        value = (WIDE_ROOT_NOISE_REVIEW if review
+                 else WIDE_ROOT_NOISE_STRONGEST)
+        self.wide_root_noise_changed.emit(value)
+
+    def _on_sort_click(self, mode: int) -> None:
+        self._sort_mode = mode
+        self._refresh_styles()
+        self.sort_mode_changed.emit(mode)
+
+    # —— 模式 默认 / 激进 ——
+
+    def _current_pda(self) -> float:
+        return float(self._pda_level) if self._aggressive else 0.0
+
+    def _emit_pda(self) -> None:
+        self.pda_changed.emit(self._current_pda())
+
+    def _on_mode_click(self, aggressive: bool) -> None:
+        if self._aggressive == aggressive:
+            return
+        self._aggressive = aggressive
+        self._apply_aggr_visibility()
+        self._refresh_styles()
+        self._emit_pda()
+
+    def _on_pda_level_click(self, level: int) -> None:
+        if self._pda_level == level and self._aggressive:
+            return
+        self._pda_level = level
+        self._refresh_styles()
+        if self._aggressive:
+            self._emit_pda()
+
+    def _apply_aggr_visibility(self) -> None:
+        """激进档按钮仅在激进模式显示。"""
+        for w in self._pda_widgets:
+            w.setVisible(self._aggressive)
+
+    def apply_theme(self) -> None:
+        """主题切换：重设所有按钮样式（含激活态高亮）。"""
+        self._refresh_styles()
+
     def _refresh_styles(self) -> None:
         for i, btn in enumerate(self._intensity_btns):
             btn.setStyleSheet(btn_style(i == self._active_intensity))
+        for mode, btn in enumerate(self._sort_btns):
+            btn.setStyleSheet(btn_style(mode == self._sort_mode))
+        for review, btn in self._strength_btns.items():
+            btn.setStyleSheet(btn_style(review == self._wrn_review))
         self._variation_btn.setStyleSheet(btn_style(self._variation_on))
         active_f2 = self._f2_counts[self._f2_idx] > 0
         self._f2_btn.setStyleSheet(btn_style(active_f2))
+        for aggr, btn in self._mode_btns.items():
+            btn.setStyleSheet(btn_style(aggr == self._aggressive))
+        for level, btn in self._pda_btns.items():
+            btn.setStyleSheet(btn_style(level == self._pda_level))
 
 
 # ===========================================================================
@@ -549,8 +732,6 @@ class NavRow(QWidget):
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
-        style = action_btn_style()
-
         layout = QHBoxLayout(self)
         layout.setContentsMargins(SIDEBAR_INNER_PAD, 0, SIDEBAR_INNER_PAD, 0)
         layout.setSpacing(4)
@@ -559,7 +740,6 @@ class NavRow(QWidget):
         for key, label in self._ACTIONS:
             btn = QPushButton(label, self)
             btn.setFixedHeight(22)
-            btn.setStyleSheet(style)
             btn.clicked.connect(lambda _c, k=key: self.nav_requested.emit(k))
             layout.addWidget(btn)
             self._btns[key] = btn
@@ -570,11 +750,17 @@ class NavRow(QWidget):
 
         self._pass_btn = QPushButton("停一手", self)
         self._pass_btn.setFixedHeight(22)
-        self._pass_btn.setStyleSheet(style)
         self._pass_btn.clicked.connect(self.pass_requested)
         layout.addWidget(self._pass_btn)
+        self.apply_theme()
+        self.update_state(0, 0)   # 初始：未在手动模式，全禁用
 
-        self.update_state(0, 0)
+    def apply_theme(self) -> None:
+        """主题切换：只重设按钮样式（不动导航可用状态）。"""
+        style = action_btn_style()
+        for btn in self._btns.values():
+            btn.setStyleSheet(style)
+        self._pass_btn.setStyleSheet(style)
 
     def update_state(self, idx: int, total: int) -> None:
         """total=0 → 未在手动模式，全部禁用。"""
@@ -603,6 +789,7 @@ class ControlRow(QWidget):
     relayout_clicked = pyqtSignal()
     system_clicked = pyqtSignal()
     foxwq_start_requested = pyqtSignal()
+    theme_toggle_requested = pyqtSignal()
     close_requested = pyqtSignal()
 
     def __init__(self, parent=None) -> None:
@@ -644,6 +831,12 @@ class ControlRow(QWidget):
         self._system_btn.clicked.connect(self.system_clicked)
         layout.addWidget(self._system_btn, stretch=1)
 
+        self._theme_btn = QPushButton(self._theme_label(), self)
+        self._theme_btn.setFixedHeight(22)
+        self._theme_btn.setToolTip("切换深色 / 浅色主题")
+        self._theme_btn.clicked.connect(self.theme_toggle_requested)
+        layout.addWidget(self._theme_btn)
+
         layout.addSpacing(4)
         layout.addWidget(make_vsep(self))
         layout.addSpacing(4)
@@ -669,12 +862,21 @@ class ControlRow(QWidget):
         self._refresh_styles()
         self.mode_changed.emit(mode)
 
+    def apply_theme(self) -> None:
+        """主题切换：重设所有按钮样式。"""
+        self._refresh_styles()
+
+    def _theme_label(self) -> str:
+        return "深色" if current_theme() == "dark" else "浅色"
+
     def _refresh_styles(self) -> None:
         for m, btn in self._mode_btns.items():
             btn.setStyleSheet(btn_style(m == self._mode))
         self._foxwq_btn.setStyleSheet(action_btn_style())
         self._relayout_btn.setStyleSheet(action_btn_style())
         self._system_btn.setStyleSheet(action_btn_style())
+        self._theme_btn.setText(self._theme_label())
+        self._theme_btn.setStyleSheet(action_btn_style())
         self._close_btn.setStyleSheet(
             f"QPushButton {{ background: {LIGHT_ERROR_COLOR.name()};"
             f" color: white; border: none; border-radius: 3px;"

@@ -16,13 +16,18 @@ from typing import Optional
 import numpy as np
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal, pyqtSlot
 
-from foxgo.core.coords import katago_to_rowcol, rowcol_to_katago
+from foxgo.core.constants import AGGRESSIVE_PDA_DEFAULT_LEVEL
+from foxgo.core.coords import (
+    board_to_initial_stones, katago_to_rowcol, rowcol_to_katago,
+)
 from foxgo.core.sgf import build_game_sgf, parse_sgf
 from foxgo.core.types import KatagoState
 from foxgo.engine.play import PlayEngine
-from foxgo.ui.play.settings import HUMAN, KATAGO, PlaySettings
+from foxgo.ui.play.settings import (
+    HUMAN, KATAGO, MODE_AGGRESSIVE, MODE_DEFAULT, PlaySettings,
+)
 from foxgo.ui.play.state import (
-    GameState, ILLEGAL_KO, ILLEGAL_OCCUPIED, ILLEGAL_SUICIDE, LEGAL,
+    GameState, ILLEGAL_OCCUPIED, LEGAL,
 )
 
 log = logging.getLogger(__name__)
@@ -42,8 +47,9 @@ class PlayController(QObject):
     # ------ 对外信号（UI 订阅）------
 
     engine_state_changed = pyqtSignal(str)
-    game_started = pyqtSignal(object, str, str, str, int)
-    # (初始盘, next_color, black_player, white_player, handicap_n)
+    game_started = pyqtSignal(object, str, str, str, int, str, str)
+    # (初始盘, next_color, black_player, white_player, handicap_n,
+    #  rules, handicap_key)
 
     board_updated = pyqtSignal(object, object, int, str)
     # (board, last_move_pos | None, move_count, next_color)
@@ -85,6 +91,12 @@ class PlayController(QObject):
         self._move_delay_s: float = 3.0
         self._black_player: str = HUMAN
         self._white_player: str = HUMAN
+
+        # 每方出招模式 + 激进档（仅该方 KataGo 且 aggressive 时用）
+        self._black_mode: str = MODE_DEFAULT
+        self._white_mode: str = MODE_DEFAULT
+        self._black_pda_level: int = AGGRESSIVE_PDA_DEFAULT_LEVEL
+        self._white_pda_level: int = AGGRESSIVE_PDA_DEFAULT_LEVEL
 
         # 自对弈延迟（单次触发，防累积）
         self._self_play_timer = QTimer(self)
@@ -170,6 +182,47 @@ class PlayController(QObject):
                 and self._expecting_genmove_for_gen < 0):
             self._request_katago_move()
 
+    def update_modes(
+        self,
+        black_mode: str, white_mode: str,
+        black_pda_level: int, white_pda_level: int,
+    ) -> None:
+        """运行时改每方出招模式 + 激进档。轮到 KataGo 且空闲则按新模式重请。"""
+        for label, m in (("black_mode", black_mode), ("white_mode", white_mode)):
+            if m not in (MODE_DEFAULT, MODE_AGGRESSIVE):
+                raise ValueError(f"非法 {label}: {m!r}")
+        self._black_mode = black_mode
+        self._white_mode = white_mode
+        self._black_pda_level = black_pda_level
+        self._white_pda_level = white_pda_level
+        log.info(
+            "[play_controller] update_modes: B=%s(pda%d) W=%s(pda%d)",
+            black_mode, black_pda_level, white_mode, white_pda_level,
+        )
+        if (self.has_active_game()
+                and self.is_katago_turn()
+                and self._expecting_genmove_for_gen < 0):
+            self._request_katago_move()
+
+    def get_modes(self) -> tuple[str, str, int, int]:
+        """(black_mode, white_mode, black_pda_level, white_pda_level)
+        —— 供 UI 开局/加载后同步。"""
+        return (
+            self._black_mode, self._white_mode,
+            self._black_pda_level, self._white_pda_level,
+        )
+
+    def _mode_of(self, color: str) -> str:
+        return self._black_mode if color == "B" else self._white_mode
+
+    def _pda_of(self, color: str) -> float:
+        """该方出招 PDA：默认=0，激进=档位值。"""
+        if self._mode_of(color) != MODE_AGGRESSIVE:
+            return 0.0
+        return float(
+            self._black_pda_level if color == "B" else self._white_pda_level
+        )
+
     def new_game(self, settings: PlaySettings) -> bool:
         """开新对局。engine 未 ready 返回 False。"""
         if not self._engine.is_ready():
@@ -177,8 +230,8 @@ class PlayController(QObject):
             return False
 
         log.info(
-            "[play_controller] new_game: handicap=%s komi=%g 黑=%s 白=%s",
-            settings.handicap_key, settings.komi,
+            "[play_controller] new_game: rules=%s handicap=%s komi=%g 黑=%s 白=%s",
+            settings.rules, settings.handicap_key, settings.komi,
             settings.black_player, settings.white_player,
         )
 
@@ -191,15 +244,21 @@ class PlayController(QObject):
         self._move_delay_s = settings.move_delay_s
         self._black_player = settings.black_player
         self._white_player = settings.white_player
+        self._black_mode = settings.black_mode
+        self._white_mode = settings.white_mode
+        self._black_pda_level = settings.black_pda_level
+        self._white_pda_level = settings.white_pda_level
 
         self._engine.new_game(
-            handicap_n=settings.handicap_n, komi=settings.komi,
+            handicap_stones=board_to_initial_stones(settings.initial_board),
+            komi=settings.komi,
+            rules=settings.rules,
         )
 
         self.game_started.emit(
             self._state.board, self._state.next_color,
             settings.black_player, settings.white_player,
-            settings.handicap_n,
+            settings.handicap_n, settings.rules, settings.handicap_key,
         )
         self._emit_board_updated()
 
@@ -304,25 +363,13 @@ class PlayController(QObject):
         self._engine.request_final_score(callback=cb)
         return True
 
-    def set_aggressive(self, on: bool) -> None:
-        self._engine.set_pda_aggressive(on)
-
-    def is_aggressive(self) -> bool:
-        return self._engine.is_pda_aggressive()
-
     def set_think_time(self, seconds: float) -> None:
         self._think_time_s = max(0.5, float(seconds))
         log.info("[play_controller] think_time → %.1fs", self._think_time_s)
 
-    def get_think_time(self) -> float:
-        return self._think_time_s
-
     def set_move_delay(self, seconds: float) -> None:
         self._move_delay_s = max(0.0, float(seconds))
         log.info("[play_controller] move_delay → %.1fs", self._move_delay_s)
-
-    def get_move_delay(self) -> float:
-        return self._move_delay_s
 
     # ------------------------------------------------------------------
     # 导航
@@ -333,9 +380,6 @@ class PlayController(QObject):
             return 0
         return (self._state.move_count
                 if self._nav_idx is None else self._nav_idx)
-
-    def is_navigating(self) -> bool:
-        return self._nav_idx is not None
 
     def nav_back(self) -> bool:
         if self._state is None:
@@ -359,12 +403,6 @@ class PlayController(QObject):
         self._emit_nav_board()
         return True
 
-    def nav_to_end(self) -> None:
-        if self._nav_idx is None:
-            return
-        self._nav_idx = None
-        self._emit_board_updated()
-
     def _emit_nav_board(self) -> None:
         if self._state is None:
             return
@@ -385,9 +423,6 @@ class PlayController(QObject):
             return
         self._sidebar_exploring = on
         log.info("[play_controller] sidebar_exploring → %s", on)
-
-    def is_sidebar_exploring(self) -> bool:
-        return self._sidebar_exploring
 
     def refresh_sidebar_to_real_board(self) -> None:
         """F5 重定位时同步 sidebar 到真实对局盘面。"""
@@ -416,10 +451,12 @@ class PlayController(QObject):
         else:
             handicap_key = "free"
 
+        rules = parsed.rules if parsed.rules in ("chinese", "japanese", "ing") else "chinese"
         try:
             settings = PlaySettings.from_ui(
                 handicap_key=handicap_key,
                 komi=parsed.komi,
+                rules=rules,
                 black_player=HUMAN,
                 white_player=HUMAN,
                 think_time_s=self._think_time_s,
@@ -468,6 +505,7 @@ class PlayController(QObject):
             handicap_n=s.handicap_n,
             handicap_stones=s.handicap_stones,
             komi=s.komi,
+            rules=s.rules,
             player_black=name_black,
             player_white=name_white,
             result=result,
@@ -612,16 +650,18 @@ class PlayController(QObject):
             return
         color = self._state.next_color
         s = self._state.settings
-        max_time = self._think_time_s
         self._gen += 1
         self._expecting_genmove_for_gen = self._gen
         self._katago_think_start = time.monotonic()
+
+        max_time = self._think_time_s
         self.katago_thinking.emit(max_time)
         self._engine.request_genmove(
             color=color,
             max_time_s=max_time,
             gen_token=self._gen,
             adaptive=s.adaptive_time,
+            pda=self._pda_of(color),   # 默认=0 / 激进=档位
         )
 
     def _end_with_double_pass(self) -> None:

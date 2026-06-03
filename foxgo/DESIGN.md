@@ -34,6 +34,7 @@ foxgo/
     analysis      分析引擎（流式 kata-analyze）
     play          对弈引擎（GTP 请求-响应）
     scheduler     触发分析 + 强度档位
+    gtp           GTP 协议：输出解析 + 同步读取（单一真相源，两引擎共享）
 
   ui/           Qt 界面
     theme         颜色 / 字号
@@ -51,7 +52,7 @@ foxgo/
   platform/     系统集成
     win32_window  窗口枚举 / PrintWindow 截图
     single_instance Win32 named mutex
-    hotkeys       全局热键（F2/F5/F6）
+    hotkeys       全局热键（F2/F5）
     layout        sidebar + 野狐 窗口布局
 
   config/       用户配置
@@ -108,6 +109,9 @@ app  →  ui   →  core
 | `analysis_paused` | AnalysisScheduler / 主线程 | reason: str | Sidebar | Direct |
 | `phase_changed` | AppController / 主线程 | Phase | Sidebar | Direct |
 | `intensity_changed` | Sidebar / 主线程 | idx: int | Scheduler | Direct |
+| `wide_root_noise_changed` | Sidebar / 主线程 | value: float | Controller → AnalysisEngine | Direct |
+| `pda_changed` | Sidebar / 主线程 | pda: float | Controller → AnalysisEngine | Direct |
+| `theme_toggle_requested` | Sidebar / 主线程 | (无参) | Controller | Direct |
 | `manual_board_changed` | Sidebar / 主线程 | board, next_color, last_move, b_caps, w_caps | Scheduler | Direct |
 | `game_settings_applied` | Sidebar / 主线程 | GameSettings | Controller | Direct |
 | `next_color_override_requested` | Sidebar / 主线程 | 'B' / 'W' | Controller → PipelineWorker | Direct → Lock |
@@ -187,6 +191,29 @@ STARTING ─────────────────→ RUNNING
 - 中文注释，标识符英文。
 - 公开 API 必须有类型注解；内部 helper 可省。
 - 槽函数前缀 `_on_` 或 `on_`（公开槽不带下划线）。
+
+---
+
+## 8 · 默认 / 激进模式 + GTP 单一真相源 + 主题
+
+### 默认 / 激进（PDA）
+直播与对弈都有 **默认 / 激进** 两档。默认＝客观（playoutDoublingAdvantage=0）；激进＝
+PDA 1/2/3 档（值即 1.0/2.0/3.0），让 KataGo 偏向搏杀、利于落后 / 让子方——但会扭曲胜率 /
+目数评估，非客观分析。
+- 直播：`pda_changed` → `AnalysisEngine.set_pda`，下次 analyze 发 `kata-set-param
+  playoutDoublingAdvantage`。
+- 对弈：每方独立 `mode + pda_level`（`PlaySettings.pda_of`），`request_genmove(pda=...)` 出招前下发。
+
+### GTP 单一真相源
+所有 KataGo 输出解析 / 同步读取统一走 `engine/gtp.py`（`parse_info_lines` / `parse_kv` /
+`parse_floats` / `read_response`），analysis 与 play 共享 + `tests/test_gtp.py` 真实样本回归
+——格式知识只此一处，便于核实 / 适配 KataGo 行为。
+
+### 主题（深 / 浅运行时切换）
+`theme.py` 维护两套配色；切换时**原地 setRgb 改 QColor 单例的值**（import 的引用不变）+
+发 `theme_notifier().changed`。自绘组件读的 QColor 已变值、`update()` 重绘即可；QSS 组件实现
+`apply_theme()` 重设样式表，`refresh_theme_tree` 递归刷新。侧栏走全局单例；对弈窗用
+`theme_hex()` 取独立快照配色，两者主题互不影响。各自 `sidebar_theme` / `play_theme` 持久化。
 
 ---
 

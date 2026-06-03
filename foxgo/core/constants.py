@@ -67,6 +67,7 @@ PLAY_OVERRIDE_TEMPLATE = (
     "maxTimePondering=60.0,"
     "searchFactorWhenWinning=1.0,"
     "searchFactorAfterOnePass=1.0,"
+    "searchFactorAfterTwoPass=1.0,"
     "resignThreshold=-0.90,"
     "resignConsecTurns=3,"
     "resignMinMovesPerBoardArea=0.20"
@@ -113,6 +114,32 @@ INTENSITY_THRESHOLD_MS: dict[str, int] = {
 }
 INTENSITY_INT_TO_STR: list[str] = ["关闭", "5s", "15s", "30s", "60s", "long"]
 INTENSITY_DEFAULT_IDX = 3          # 默认 30s
+
+# live 分析宽根噪声档（棋力档；GTP analysisWideRootNoise，仅影响分析不影响对弈）
+WIDE_ROOT_NOISE_STRONGEST = 0.0    # 最强棋力：top move 看得最深最准
+WIDE_ROOT_NOISE_REVIEW = 0.04      # 复盘：铺更多候选手
+WIDE_ROOT_NOISE_DEFAULT = WIDE_ROOT_NOISE_STRONGEST   # 默认最强
+
+# ---------------------------------------------------------------------------
+# 推荐排序（纯前端：KataGo 始终最强计算，只重排候选手的呈现顺序，不动引擎）
+# ---------------------------------------------------------------------------
+# 多目排序模式：只在「LCB ≥ 最高LCB − 此阈值」的安全候选里按目数(scoreLead)降序，
+# 防止把 visits 低、目数虚高的手排到前面（实测这种手深算后胜率多大跌 4~5%，
+# 而它们 LCB 天然偏低、正好被此阈值挡在安全候选之外）。
+# 0.03 = 对人类世界第一安全垫巨大，让出 3% 胜率下界换更多目数，人类也抓不住。
+MULTIGOAL_LCB_THRESHOLD = 0.03
+
+# ---------------------------------------------------------------------------
+# 激进模式（PDA = playoutDoublingAdvantage）
+# ---------------------------------------------------------------------------
+# 默认模式 PDA=0（客观最强）。激进让 KataGo 假设自己多搏一倍 playout、偏向搏杀，
+# 利于落后/让子方主动出击——但会扭曲胜率/目数评估（数字偏向激进方），非客观分析。
+# 档位 1/2/3 → playoutDoublingAdvantage 1.0/2.0/3.0。直播与对弈共用此口径。
+AGGRESSIVE_PDA_DEFAULT = 0.0          # 默认模式：客观
+AGGRESSIVE_PDA_LEVELS: list[int] = [1, 2, 3]   # 激进可选档（值即 PDA 浮点）
+AGGRESSIVE_PDA_DEFAULT_LEVEL = 2      # 切到激进时默认 2 档（= 旧激进 PDA 2.0）
+
+assert AGGRESSIVE_PDA_DEFAULT_LEVEL in AGGRESSIVE_PDA_LEVELS
 
 # ---------------------------------------------------------------------------
 # 围棋规则
@@ -186,5 +213,5 @@ MOVE_TABLE_H = 130
 MOVE_EVAL_H = 20
 VISITS_ELO_H = 24
 NAV_ROW_H = 28
-INTENSITY_OVERLAY_ROW_H = 28
+INTENSITY_OVERLAY_ROW_H = 56   # 两行：计算 / 风格 ｜ 棋力 ｜ 显示（全按钮平铺）
 CONTROL_ROW_H = 28

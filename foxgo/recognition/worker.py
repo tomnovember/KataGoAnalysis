@@ -78,7 +78,7 @@ class PipelineWorker(QThread):
         self._prev_board: np.ndarray | None = None
         self._prev_last_move: tuple[int, int] | None = None
         self._prev_next_color: str | None = None
-        # 用户手动校正：一旦设置强制覆盖 next_color，F5/F6 才清
+        # 用户手动校正：一旦设置强制覆盖 next_color，F5 才清
         self._next_color_override: str | None = None
         # OCR 提子数缓存
         self._black_captures: int = 0
@@ -121,7 +121,7 @@ class PipelineWorker(QThread):
         log.info("[pipeline] 硬重置：清所有识别状态")
 
     def trigger_relocate(self) -> None:
-        """软重置：F5/F6 用，保留 _location / _prev_*，只清 _last_emitted_state
+        """软重置：F5 用，保留 _location / _prev_*，只清 _last_emitted_state
         和 _next_color_override 让下一帧强制 emit board_changed 重启分析。
 
         跨线程调用，加锁保护。
@@ -129,12 +129,12 @@ class PipelineWorker(QThread):
         with self._state_lock:
             self._last_emitted_state = None
             self._next_color_override = None
-        log.info("[pipeline] F5/F6 软重置：清 _last_emitted_state + override")
+        log.info("[pipeline] F5 软重置：清 _last_emitted_state + override")
 
     def override_next_color(self, color: str) -> None:
         """用户手动校正 next_color（轮黑/轮白按钮）。
 
-        失效条件只有 F5/F6 重定位。
+        失效条件只有 F5 重定位。
         跨线程调用，加锁保护。
         """
         if color not in ("B", "W"):
@@ -142,7 +142,7 @@ class PipelineWorker(QThread):
             return
         with self._state_lock:
             self._next_color_override = color
-        log.info("[pipeline] next_color 手动校正 → %s（强制至下次 F5/F6）", color)
+        log.info("[pipeline] next_color 手动校正 → %s（强制至下次 F5）", color)
 
     # ------------------------------------------------------------------
     # QThread 主循环

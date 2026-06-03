@@ -24,6 +24,8 @@ class UserSettings:
     foxwq_exe: str = ""
     katago_num_threads: int = 32
     katago_benchmark_vps: int = 372
+    sidebar_theme: str = "dark"   # 侧栏主题："dark" / "light"
+    play_theme: str = "light"     # 对弈窗主题："dark" / "light"
 
 
 def settings_path() -> str:

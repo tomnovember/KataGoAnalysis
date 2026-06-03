@@ -16,7 +16,7 @@ from typing import Optional
 from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal, pyqtSlot
 from PyQt6.QtWidgets import QApplication, QMessageBox
 
-from foxgo.config.user_settings import KatagoPaths, UserSettings
+from foxgo.config.user_settings import KatagoPaths, UserSettings, save_settings
 from foxgo.core.constants import (
     ANALYSIS_OVERRIDE_TEMPLATE, KATAGO_RESTART_MAX, KATAGO_STABLE_TIMER_MS,
     PIPELINE_WAIT_MS, PLAY_OVERRIDE_TEMPLATE,
@@ -31,6 +31,7 @@ from foxgo.recognition.worker import PipelineWorker
 from foxgo.ui.play.controller import PlayController
 from foxgo.ui.play.window import PlayWindow
 from foxgo.ui.sidebar import Sidebar
+from foxgo.ui.theme import apply_theme, current_theme
 
 log = logging.getLogger(__name__)
 
@@ -230,6 +231,11 @@ class AppController(QObject):
         self.sidebar.intensity_changed.connect(
             self.analysis_scheduler.on_intensity_changed,
         )
+        self.sidebar.wide_root_noise_changed.connect(
+            self._on_wide_root_noise_changed,
+        )
+        self.sidebar.pda_changed.connect(self._on_pda_changed)
+        self.sidebar.theme_toggle_requested.connect(self._on_theme_toggle)
         self.sidebar.manual_board_changed.connect(
             self.analysis_scheduler.on_manual_board_changed,
         )
@@ -292,7 +298,7 @@ class AppController(QObject):
             )
             return
 
-        # 轮询等窗口出现 → 自动 F6 (apply_layout + relocate)
+        # 轮询等窗口出现 → 自动 F5 (apply_layout + relocate)
         self._foxwq_wait_count = 0
         if self._foxwq_wait_timer is None:
             self._foxwq_wait_timer = QTimer(self)
@@ -331,13 +337,50 @@ class AppController(QObject):
         self.katago_engine.set_game_settings(settings)
         self.analysis_scheduler.force_reanalyze()
 
+    @pyqtSlot(float)
+    def _on_wide_root_noise_changed(self, value: float) -> None:
+        """sidebar 切棋力档：更新 engine + 立即重算当前局面。"""
+        if self._current_phase == Phase.SHUTTING_DOWN:
+            return
+        self.katago_engine.set_wide_root_noise(value)
+        self.analysis_scheduler.force_reanalyze()
+
+    def _persist_settings(self, what: str) -> None:
+        """落盘 user_settings（失败仅告警，不打断交互）。what 仅用于日志。"""
+        try:
+            save_settings(self._user_settings)
+        except Exception as e:
+            log.warning("[controller] 保存%s失败: %s", what, e)
+
+    @pyqtSlot(float)
+    def _on_pda_changed(self, pda: float) -> None:
+        """sidebar 切默认/激进档：更新 engine PDA + 立即重算当前局面。"""
+        if self._current_phase == Phase.SHUTTING_DOWN:
+            return
+        self.katago_engine.set_pda(pda)
+        self.analysis_scheduler.force_reanalyze()
+
+    @pyqtSlot()
+    def _on_theme_toggle(self) -> None:
+        """侧栏切深 / 浅：apply_theme 触发侧栏即时重绘 + 持久化（对弈窗独立）。"""
+        new = "light" if current_theme() == "dark" else "dark"
+        apply_theme(new)
+        self._user_settings.sidebar_theme = new
+        self._persist_settings("侧栏主题")
+
+    @pyqtSlot(str)
+    def _on_play_theme_changed(self, theme: str) -> None:
+        """对弈窗切深 / 浅：持久化（对弈窗自己已即时重绘）。"""
+        self._user_settings.play_theme = theme
+        self._persist_settings("对弈窗主题")
+
     @pyqtSlot()
     def _on_layout_relayout_requested(self) -> None:
-        """F5/F6：重布局 + 触发 pipeline 软重置（重新识别 + 重新算）。"""
+        """F5：重布局 + 触发 pipeline 软重置（重新识别 + 重新算）。"""
         try:
             self.layout_manager.apply_layout()
         except Exception as e:
-            log.error("[controller] apply_layout (F5/F6) 失败: %s", e)
+            log.error("[controller] apply_layout (F5) 失败: %s", e)
         if self.pipeline_worker is not None:
             self.pipeline_worker.trigger_relocate()
 
@@ -468,8 +511,13 @@ class AppController(QObject):
             self.sidebar.set_play_mode_active(True)
 
             if self.play_window is None:
-                self.play_window = PlayWindow(self.play_controller)
+                self.play_window = PlayWindow(
+                    self.play_controller, self._user_settings.play_theme,
+                )
                 self.play_window.closed.connect(self._on_play_window_closed)
+                self.play_window.play_theme_changed.connect(
+                    self._on_play_theme_changed,
+                )
             self.play_window.show()
             self._dock_play_window_to_sidebar()
             self.play_window.raise_()
@@ -552,14 +600,14 @@ class AppController(QObject):
 
         # 3. PlayEngine
         if self.play_engine is not None:
-            e = self.play_engine
+            engine = self.play_engine
             self.play_engine = None
             try:
-                e.kill_immediately()
+                engine.kill_immediately()
             except RuntimeError as ex:
                 log.debug("[controller] play_engine.kill 失败: %s", ex)
             try:
-                e.deleteLater()
+                engine.deleteLater()
             except RuntimeError:
                 pass
 
