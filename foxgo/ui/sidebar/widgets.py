@@ -498,6 +498,7 @@ class IntensityOverlayRow(QWidget):
 
     intensity_changed = pyqtSignal(int)
     variation_toggled = pyqtSignal(bool)
+    recommendation_hover_only_toggled = pyqtSignal(bool)
     f2_count_changed = pyqtSignal(int)
     wide_root_noise_changed = pyqtSignal(float)
     sort_mode_changed = pyqtSignal(int)   # 0=稳健(胜率优先) / 1=多目
@@ -507,6 +508,7 @@ class IntensityOverlayRow(QWidget):
         super().__init__(parent)
         self._active_intensity = INTENSITY_DEFAULT_IDX
         self._variation_on = True
+        self._recommendation_hover_only = False
         self._f2_counts = [0, 1, 3, 5]
         self._f2_idx = 3   # 默认 5
         # 棋力档：False=最强(0.0) / True=复盘(0.04)
@@ -596,6 +598,19 @@ class IntensityOverlayRow(QWidget):
         self._f2_btn.setFixedHeight(22)
         self._f2_btn.clicked.connect(self._on_f2)
         row2.addWidget(self._f2_btn)
+        self._recommendation_display_btns: dict[bool, QPushButton] = {}
+        for hover_only, label in ((False, "常显"), (True, "悬浮")):
+            btn = QPushButton(label, self)
+            btn.setFixedHeight(22)
+            btn.setToolTip(
+                "推荐点显示方式：常显＝始终显示；"
+                "悬浮＝鼠标进入棋盘时显示，离开 1 秒后隐藏"
+            )
+            btn.clicked.connect(
+                lambda _c, h=hover_only: self._on_recommendation_display_click(h)
+            )
+            self._recommendation_display_btns[hover_only] = btn
+            row2.addWidget(btn)
         self._variation_btn = QPushButton(self._variation_label(), self)
         self._variation_btn.setFixedHeight(22)
         self._variation_btn.setFixedWidth(64)
@@ -635,6 +650,7 @@ class IntensityOverlayRow(QWidget):
     def _variation_label(self) -> str:
         return "变化图开" if self._variation_on else "变化图关"
 
+
     def _on_intensity_click(self, idx: int) -> None:
         self._active_intensity = idx
         self._refresh_styles()
@@ -652,6 +668,13 @@ class IntensityOverlayRow(QWidget):
         self._variation_btn.setText(self._variation_label())
         self._refresh_styles()
         self.variation_toggled.emit(self._variation_on)
+
+    def _on_recommendation_display_click(self, hover_only: bool) -> None:
+        if self._recommendation_hover_only == hover_only:
+            return
+        self._recommendation_hover_only = hover_only
+        self._refresh_styles()
+        self.recommendation_hover_only_toggled.emit(hover_only)
 
     def _on_strength_click(self, review: bool) -> None:
         self._wrn_review = review
@@ -706,6 +729,10 @@ class IntensityOverlayRow(QWidget):
         for review, btn in self._strength_btns.items():
             btn.setStyleSheet(btn_style(review == self._wrn_review))
         self._variation_btn.setStyleSheet(btn_style(self._variation_on))
+        for hover_only, btn in self._recommendation_display_btns.items():
+            btn.setStyleSheet(
+                btn_style(hover_only == self._recommendation_hover_only),
+            )
         active_f2 = self._f2_counts[self._f2_idx] > 0
         self._f2_btn.setStyleSheet(btn_style(active_f2))
         for aggr, btn in self._mode_btns.items():

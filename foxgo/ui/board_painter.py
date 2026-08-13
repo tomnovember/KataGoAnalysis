@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from PyQt6.QtCore import QRect, Qt
+from PyQt6.QtCore import QRect, Qt, QTimer
 from PyQt6.QtGui import QBrush, QColor, QFont, QPainter, QPen
 
 from foxgo.core.coords import katago_to_rowcol
@@ -33,6 +33,14 @@ class BoardPainter(BoardView):
 
         self._recommendations: list[MoveInfo] = []
         self._num_visible: int = 5
+        self._recommendations_hover_only: bool = False
+        self._recommendations_visible: bool = True
+        self._recommendations_hide_timer = QTimer(self)
+        self._recommendations_hide_timer.setSingleShot(True)
+        self._recommendations_hide_timer.setInterval(1000)
+        self._recommendations_hide_timer.timeout.connect(
+            self._hide_hover_recommendations,
+        )
 
         self._variation_pv: list[str] = []
         self._next_color: str = "B"
@@ -64,6 +72,13 @@ class BoardPainter(BoardView):
 
     def set_num_visible(self, n: int) -> None:
         self._num_visible = n
+        self.update()
+
+    def set_recommendations_hover_only(self, enabled: bool) -> None:
+        """切换推荐圈常显 / 棋盘悬浮显示；只影响绘制，不影响分析。"""
+        self._recommendations_hover_only = enabled
+        self._recommendations_hide_timer.stop()
+        self._recommendations_visible = not enabled or self.underMouse()
         self.update()
 
     def set_overlay_data(
@@ -131,12 +146,30 @@ class BoardPainter(BoardView):
         # 推荐 / 变化图（变化图覆盖推荐）
         if self._variation_pv:
             self._draw_variation(painter)
-        elif self._num_visible > 0:
+        elif (self._num_visible > 0
+              and self._recommendations_visible):
             self._draw_recommendations(painter)
 
     # ------------------------------------------------------------------
     # 鼠标点击
     # ------------------------------------------------------------------
+
+    def enterEvent(self, event) -> None:
+        self._recommendations_hide_timer.stop()
+        if self._recommendations_hover_only:
+            self._recommendations_visible = True
+            self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        if self._recommendations_hover_only:
+            self._recommendations_hide_timer.start()
+        super().leaveEvent(event)
+
+    def _hide_hover_recommendations(self) -> None:
+        if self._recommendations_hover_only and not self.underMouse():
+            self._recommendations_visible = False
+            self.update()
 
     def mousePressEvent(self, event) -> None:
         rc = self._hit_test(

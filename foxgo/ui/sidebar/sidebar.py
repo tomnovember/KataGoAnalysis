@@ -202,6 +202,9 @@ class Sidebar(QWidget):
         self._intensity_overlay_row.f2_count_changed.connect(
             self._board_painter.set_num_visible,
         )
+        self._intensity_overlay_row.recommendation_hover_only_toggled.connect(
+            self._board_painter.set_recommendations_hover_only,
+        )
         self._intensity_overlay_row.wide_root_noise_changed.connect(
             self.wide_root_noise_changed,
         )
@@ -482,9 +485,8 @@ class Sidebar(QWidget):
         self._control_row.set_mode(mode)
         if mode == AppMode.LIVE:
             self._enter_live_mode()
-        variation_default = (mode != AppMode.PLAY)
-        self._intensity_overlay_row.set_variation_on(variation_default)
-        self._board_painter.set_variation_enabled(variation_default)
+        self._intensity_overlay_row.set_variation_on(True)
+        self._board_painter.set_variation_enabled(True)
         self._update_status_bar()
 
     # ------------------------------------------------------------------
@@ -523,9 +525,8 @@ class Sidebar(QWidget):
         else:
             self._enter_live_mode()
 
-        variation_default = (self._app_mode != AppMode.PLAY)
-        self._intensity_overlay_row.set_variation_on(variation_default)
-        self._board_painter.set_variation_enabled(variation_default)
+        self._intensity_overlay_row.set_variation_on(True)
+        self._board_painter.set_variation_enabled(True)
         self._update_status_bar()
 
     def _enter_play_mode(self) -> None:
